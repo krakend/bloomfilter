@@ -32,7 +32,7 @@ func New(cfg bloomfilter.Config) *Bloomfilter {
 		m:   m,
 		k:   k,
 		h:   bloomfilter.HashFactoryNames[cfg.HashName](k),
-		bs:  bitset.New(m),
+		bs:  newBits(m),
 		cfg: cfg,
 	}
 }
@@ -41,7 +41,7 @@ func New(cfg bloomfilter.Config) *Bloomfilter {
 func (b Bloomfilter) Add(elem []byte) {
 	for _, h := range b.h {
 		for _, x := range h(elem) {
-			b.bs.Set(x % b.m)
+			setBit(b.bs, x%b.m)
 		}
 	}
 }
@@ -50,7 +50,7 @@ func (b Bloomfilter) Add(elem []byte) {
 func (b Bloomfilter) Check(elem []byte) bool {
 	for _, h := range b.h {
 		for _, x := range h(elem) {
-			if !b.bs.IsSet(x % b.m) {
+			if !isSet(b.bs, x%b.m) {
 				return false
 			}
 		}
@@ -77,7 +77,7 @@ func (b *Bloomfilter) Union(that interface{}) (float64, error) {
 		return b.Capacity(), fmt.Errorf("different hashers: %s is not %s", other.cfg.HashName, b.cfg.HashName)
 	}
 
-	b.bs.Union(b.bs, other.bs)
+	union(b.bs, other.bs)
 
 	return b.Capacity(), nil
 }
@@ -116,7 +116,7 @@ func (b *Bloomfilter) UnmarshalBinary(data []byte) error {
 		return err
 	}
 	*b = Bloomfilter{
-		bs:  target.BS,
+		bs:  alignBits(target.BS),
 		m:   target.M,
 		k:   target.K,
 		h:   bloomfilter.HashFactoryNames[target.HashName](target.K),
@@ -128,7 +128,7 @@ func (b *Bloomfilter) UnmarshalBinary(data []byte) error {
 
 // Capacity returns the fill degree of the bloomfilter
 func (b *Bloomfilter) Capacity() float64 {
-	return float64(b.bs.Count()) / float64(b.m)
+	return float64(count(b.bs)) / float64(b.m)
 }
 
 func (b *Bloomfilter) hashFactoryNameK(hashName string) []bloomfilter.Hash {
