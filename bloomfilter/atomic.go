@@ -1,69 +1,70 @@
 package bbloomfilter
 
 import (
+	"encoding/binary"
+	"errors"
 	"math/bits"
 	"sync/atomic"
-	"unsafe"
 
 	"github.com/tmthrgd/go-bitset"
 )
 
-// bits are only set with atomic ors over aligned 64 bits words, so concurrent Add and Union never undo
-// each other and the bitset only grows, as the g-set semantics require
+var errBitsetSize = errors.New("bitset size does not match m")
 
-var littleEndian = func() bool {
-	x := uint16(1)
-	return *(*byte)(unsafe.Pointer(&x)) == 1
-}()
+// bits are only set with atomic ors, so concurrent Add and Union never undo each other and the
+// bitset only grows, as the g-set semantics require
+type words []atomic.Uint64
 
-// the length is what gets serialized, so it stays as before. the capacity is padded to whole words
-func newBits(m uint) bitset.Bitset {
-	n := (m + 7) >> 3
-	return make(bitset.Bitset, n, (n+7)&^7)
+func newWords(m uint) words {
+	return make(words, (m+63)>>6)
 }
 
-// gob decodes the bitset without the padding nor any alignment guarantee
-func alignBits(b bitset.Bitset) bitset.Bitset {
-	if len(b) == 0 || (cap(b)&7 == 0 && uintptr(unsafe.Pointer(&b[0]))&7 == 0) {
-		return b
-	}
-	out := make(bitset.Bitset, len(b), (len(b)+7)&^7)
-	copy(out, b)
-	return out
+func (w words) set(bit uint) {
+	w[bit>>6].Or(1 << (bit & 63))
 }
 
-func word(b bitset.Bitset, i uint) *uint64 {
-	return (*uint64)(unsafe.Pointer(&b[:cap(b)][i&^7]))
+func (w words) isSet(bit uint) bool {
+	return w[bit>>6].Load()&(1<<(bit&63)) != 0
 }
 
-func mask(bit uint) uint64 {
-	i := (bit >> 3) & 7
-	if !littleEndian {
-		i = 7 - i
-	}
-	return 1 << (i<<3 + bit&7)
-}
-
-func setBit(b bitset.Bitset, bit uint) {
-	atomic.OrUint64(word(b, bit>>3), mask(bit))
-}
-
-func isSet(b bitset.Bitset, bit uint) bool {
-	return atomic.LoadUint64(word(b, bit>>3))&mask(bit) != 0
-}
-
-func union(dst, src bitset.Bitset) {
-	for i := uint(0); i < uint(len(src)) && i < uint(len(dst)); i += 8 {
-		if v := atomic.LoadUint64(word(src, i)); v != 0 {
-			atomic.OrUint64(word(dst, i), v)
+func (w words) union(src words) {
+	for i := 0; i < len(w) && i < len(src); i++ {
+		if v := src[i].Load(); v != 0 {
+			w[i].Or(v)
 		}
 	}
 }
 
-func count(b bitset.Bitset) uint {
+func (w words) count() uint {
 	var c int
-	for i := uint(0); i < uint(len(b)); i += 8 {
-		c += bits.OnesCount64(atomic.LoadUint64(word(b, i)))
+	for i := range w {
+		c += bits.OnesCount64(w[i].Load())
 	}
 	return uint(c)
+}
+
+// the wire format keeps the go-bitset layout (bit i in byte i/8) so nodes on older versions can read it
+func (w words) bitset(m uint) bitset.Bitset {
+	b := make(bitset.Bitset, len(w)*8)
+	for i := range w {
+		binary.LittleEndian.PutUint64(b[i*8:], w[i].Load())
+	}
+	return b[:(m+7)>>3]
+}
+
+func wordsFromBitset(b bitset.Bitset, m uint) (words, error) {
+	if uint(len(b)) != (m+7)>>3 {
+		return nil, errBitsetSize
+	}
+	w := newWords(m)
+	full := len(b) >> 3
+	for i := 0; i < full; i++ {
+		w[i].Store(binary.LittleEndian.Uint64(b[i*8:]))
+	}
+	if full < len(w) {
+		var last [8]byte
+		copy(last[:], b[full*8:])
+		w[full].Store(binary.LittleEndian.Uint64(last[:]))
+	}
+	return w, nil
 }
