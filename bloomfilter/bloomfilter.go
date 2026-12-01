@@ -17,7 +17,7 @@ import (
 
 // Bloomfilter basic type
 type Bloomfilter struct {
-	bs  bitset.Bitset
+	bs  words
 	m   uint
 	k   uint
 	h   []bloomfilter.Hash
@@ -32,7 +32,7 @@ func New(cfg bloomfilter.Config) *Bloomfilter {
 		m:   m,
 		k:   k,
 		h:   bloomfilter.HashFactoryNames[cfg.HashName](k),
-		bs:  bitset.New(m),
+		bs:  newWords(m),
 		cfg: cfg,
 	}
 }
@@ -41,7 +41,7 @@ func New(cfg bloomfilter.Config) *Bloomfilter {
 func (b Bloomfilter) Add(elem []byte) {
 	for _, h := range b.h {
 		for _, x := range h(elem) {
-			b.bs.Set(x % b.m)
+			b.bs.set(x % b.m)
 		}
 	}
 }
@@ -50,7 +50,7 @@ func (b Bloomfilter) Add(elem []byte) {
 func (b Bloomfilter) Check(elem []byte) bool {
 	for _, h := range b.h {
 		for _, x := range h(elem) {
-			if !b.bs.IsSet(x % b.m) {
+			if !b.bs.isSet(x % b.m) {
 				return false
 			}
 		}
@@ -77,7 +77,7 @@ func (b *Bloomfilter) Union(that interface{}) (float64, error) {
 		return b.Capacity(), fmt.Errorf("different hashers: %s is not %s", other.cfg.HashName, b.cfg.HashName)
 	}
 
-	b.bs.Union(b.bs, other.bs)
+	b.bs.union(other.bs)
 
 	return b.Capacity(), nil
 }
@@ -95,7 +95,7 @@ type SerializibleBloomfilter struct {
 func (b *Bloomfilter) MarshalBinary() ([]byte, error) {
 	buf := new(bytes.Buffer)
 	err := gob.NewEncoder(buf).Encode(&SerializibleBloomfilter{
-		BS:       b.bs,
+		BS:       b.bs.bitset(b.m),
 		M:        b.m,
 		K:        b.k,
 		HashName: b.cfg.HashName,
@@ -115,8 +115,12 @@ func (b *Bloomfilter) UnmarshalBinary(data []byte) error {
 	if err := gob.NewDecoder(buf).Decode(&target); err != nil {
 		return err
 	}
+	bs, err := wordsFromBitset(target.BS, target.M)
+	if err != nil {
+		return err
+	}
 	*b = Bloomfilter{
-		bs:  target.BS,
+		bs:  bs,
 		m:   target.M,
 		k:   target.K,
 		h:   bloomfilter.HashFactoryNames[target.HashName](target.K),
@@ -128,9 +132,5 @@ func (b *Bloomfilter) UnmarshalBinary(data []byte) error {
 
 // Capacity returns the fill degree of the bloomfilter
 func (b *Bloomfilter) Capacity() float64 {
-	return float64(b.bs.Count()) / float64(b.m)
-}
-
-func (b *Bloomfilter) hashFactoryNameK(hashName string) []bloomfilter.Hash {
-	return bloomfilter.HashFactoryNames[hashName](b.k)
+	return float64(b.bs.count()) / float64(b.m)
 }
